@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, DocumentDownload as ArrowDownToLine, ArrowRight, ArrowDown2 as ChevronDown, ArrowRight2 as ChevronRight, VideoPlay as Clapperboard, VideoSquare as Film, FolderOpen, Refresh2 as LoaderCircle, HamburgerMenu as Menu, MessageText as MessageSquare, More as MoreHorizontal, SidebarRight as PanelRightClose, SidebarLeft as PanelRightOpen, Edit2 as Pencil, Add as Plus, Refresh as RefreshCw, SearchNormal1 as Search, Send2 as Send, ShieldTick as ShieldCheck, Stop as Square, Trash as Trash2, People as Users, CloseCircle as X, Logout } from 'iconsax-reactjs';
+import { ArrowDown, DocumentDownload as ArrowDownToLine, ArrowRight, ArrowDown2 as ChevronDown, ArrowRight2 as ChevronRight, VideoPlay as Clapperboard, VideoSquare as Film, FolderOpen, Refresh2 as LoaderCircle, HamburgerMenu as Menu, MessageText as MessageSquare, More as MoreHorizontal, SidebarRight as PanelRightClose, SidebarLeft as PanelRightOpen, Edit2 as Pencil, Add as Plus, Refresh as RefreshCw, Routing, SearchNormal1 as Search, Send2 as Send, ShieldTick as ShieldCheck, Stop as Square, Trash as Trash2, People as Users, CloseCircle as X, Logout } from 'iconsax-reactjs';
 import { api, defaultEngines, json } from './drado-api';
 import type { EngineCatalog, Engines, Lighting, Message, Session, SessionSummary } from './drado-api';
 import { MessageActions } from './MessageActions';
@@ -10,14 +10,16 @@ import { GeminiUsage } from './GeminiUsage';
 import { HermesSkills } from './HermesSkills';
 import { EnginePicker } from './EnginePicker';
 import { LightingPicker } from './LightingPicker';
+import { SuperDirectorPicker } from './SuperDirectorPicker';
 import { lightingOptions } from './lighting-options';
+import { OmnirouteModal } from './OmnirouteModal';
 import { useAuth } from './AuthGate';
 import './styles.css';
 
 const STARTERS = [
   { icon: Clapperboard, title: 'Mulai microdrama', text: 'Dari satu ide, jadi rangkaian shot.', prompt: 'Buat microdrama perselingkuhan di hotel, istri memergoki suami dengan wanita lain.' },
   { icon: Users, title: 'Desain karakter', text: 'Bangun wajah, busana, dan suara.', prompt: 'Buat master karakter Rania, perempuan Indonesia dewasa berhijab krem, kulit cerah alami, hidung mancung. Sertakan voice profile yang diusulkan.' },
-  { icon: Film, title: 'Buat prompt shot', text: 'Keyframe image + prompt video.', prompt: 'Bantu buat pasangan prompt Nano Banana Pro IMAGE dan Omni Flash VIDEO untuk satu shot. ' },
+  { icon: Film, title: 'Buat prompt shot', text: 'Keyframe image + prompt video.', prompt: 'Bantu buat pasangan prompt image dan prompt video sesuai target video proyek untuk satu shot. ' },
   { icon: ShieldCheck, title: 'Perbaiki continuity', text: 'Rapikan eyeline, properti, dan akting.', prompt: 'Bantu perbaiki prompt saya berikut, terutama eyeline pembicara, kontinuitas properti, warna, dan speaker lock:\n\n' },
 ];
 const dateLabel = (value: string) => new Date(value).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
@@ -37,13 +39,17 @@ export default function App() {
   const [engineCatalog, setEngineCatalog] = useState<EngineCatalog | null>(null);
   const [engineSaving, setEngineSaving] = useState(false);
   const [lightingSaving, setLightingSaving] = useState(false);
+  const [directorSaving, setDirectorSaving] = useState(false);
+  const [draftDirectorSkills, setDraftDirectorSkills] = useState<string[]>(() => {
+    try { const saved = JSON.parse(stored('morai.drado.director.new')); return Array.isArray(saved) && saved.length <= 3 && saved.every((name: unknown) => typeof name === 'string') ? saved : []; } catch { return []; }
+  });
   const [draftLighting, setDraftLighting] = useState<Lighting>(() => {
     const saved = stored('morai.drado.lighting.new');
     return lightingOptions.find(option => option.id === saved)?.id || 'drama';
   });
   const engineLock = useRef(false);
   const [preferredEngines, setPreferredEngines] = useState<Engines>(() => {
-    try { const saved = JSON.parse(stored('drado.engines')); if (['hermes', 'gemini'].includes(saved?.script) && ['hermes', 'gemini'].includes(saved?.image)) return saved; } catch { /* Use defaults for new projects. */ }
+    try { const saved = JSON.parse(stored('drado.engines')); if (['hermes', 'gemini', 'omniroute'].includes(saved?.script) && ['hermes', 'gemini', 'omniroute'].includes(saved?.image)) return saved; } catch { /* Use defaults for new projects. */ }
     return { ...defaultEngines };
   });
   const [loading, setLoading] = useState(false);
@@ -56,6 +62,7 @@ export default function App() {
   const [rename, setRename] = useState(false);
   const [title, setTitle] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [omnirouteOpen, setOmnirouteOpen] = useState(false);
   const [cast, setCast] = useState(() => stored(`morai.drado.cast.${stored('morai.drado.active') || 'new'}`) || 'ask');
   const [draftEpisodes, setDraftEpisodes] = useState(() => stored(`morai.drado.episodes.${stored('morai.drado.active') || 'new'}`) || '1');
   const [format, setFormat] = useState('9:16');
@@ -66,9 +73,11 @@ export default function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef(activeId);
   const sendLock = useRef(false);
+  const contextRetryRef = useRef(new Set<string>());
   const busy = session?.status === 'running';
   const engines = session ? session.engines || defaultEngines : preferredEngines;
   const lighting = session ? session.lighting || 'auto' : draftLighting;
+  const directorSkills = session ? session.superDirectorSkills || [] : draftDirectorSkills;
   const ready = Boolean(engineCatalog?.script.find(engine => engine.id === engines.script)?.available);
   const messages = session?.messages || [];
   const storyboard = session?.messages.length ? session.workflow === 'storyboard' : cast === 'storyboard';
@@ -90,6 +99,7 @@ export default function App() {
   useEffect(() => { store(`morai.drado.draft.${activeId || 'new'}`, draft); }, [draft, activeId]);
   useEffect(() => { store(`morai.drado.cast.${activeId || 'new'}`, cast); }, [cast, activeId]);
   useEffect(() => { store(`morai.drado.episodes.${activeId || 'new'}`, draftEpisodes); }, [draftEpisodes, activeId]);
+  useEffect(() => { store('morai.drado.director.new', JSON.stringify(draftDirectorSkills)); }, [draftDirectorSkills]);
   useEffect(() => {
     if (!activeId) { setSession(null); setLoading(false); return; }
     const controller = new AbortController(); setLoading(true); setError('');
@@ -124,7 +134,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     function dismiss(e: KeyboardEvent) {
-      if (e.key === 'Escape') { setRename(false); setDeleteOpen(false); setMenu(false); setShowOptions(false); setSidebar(false); }
+      if (e.key === 'Escape') { setRename(false); setDeleteOpen(false); setMenu(false); setShowOptions(false); setSidebar(false); setOmnirouteOpen(false); }
     }
     window.addEventListener('keydown', dismiss); return () => window.removeEventListener('keydown', dismiss);
   }, []);
@@ -136,7 +146,7 @@ export default function App() {
     setDraftEpisodes(stored(`morai.drado.episodes.${id || 'new'}`) || '1');
     selectedRef.current = id; setSession(null); setActiveId(id); setDraft(stored(`morai.drado.draft.${id || 'new'}`)); setError(''); setSidebar(false); setMenu(false); setAtBottom(true);
   }
-  function newProject() { if (sending || engineLock.current) return; store('morai.drado.draft.new', ''); selectSession(''); setCast('ask'); setDraftEpisodes('1'); setFormat('9:16'); setFlow('once'); setDraftLighting('drama'); store('morai.drado.lighting.new', 'drama'); inputRef.current?.focus(); }
+  function newProject() { if (sending || engineLock.current) return; store('morai.drado.draft.new', ''); selectSession(''); setCast('ask'); setDraftEpisodes('1'); setFormat('9:16'); setFlow('once'); setDraftLighting('drama'); setDraftDirectorSkills([]); store('morai.drado.lighting.new', 'drama'); inputRef.current?.focus(); }
   async function send(override?: string, retry = false) {
     const text = (override ?? draft).trim();
     if ((!text && !retry) || busy || sendLock.current || loading || engineLock.current) return;
@@ -146,7 +156,7 @@ export default function App() {
     let target = session;
     try {
       if (!target) {
-        const created = await api<{ session: Session }>('/sessions', json({ engines, lighting, ...storyboardOptions })); target = created.session;
+        const created = await api<{ session: Session }>('/sessions', json({ engines, lighting, superDirectorSkills: directorSkills, ...storyboardOptions })); target = created.session;
         store('morai.drado.draft.new', '');
         selectedRef.current = target.id; setActiveId(target.id); setSession(target);
         // Keep the draft recoverable if submitting the new session fails.
@@ -160,11 +170,22 @@ export default function App() {
       ].filter(Boolean).join('\n') : '';
       const content = settings ? `${text}\n\n${settings}` : text;
       const data = await api<{ session: Session }>(`/sessions/${target.id}/messages`, json(retry ? { retry: true } : { content, ...(isFirst ? { ...storyboardOptions } : {}) }));
-      if (selectedRef.current === target.id) { setSession(data.session); setDraft(''); store(`morai.drado.draft.${target.id}`, ''); }
+      if (selectedRef.current === target.id) {
+        setSession(data.session);
+        if (!retry) { setDraft(''); store(`morai.drado.draft.${target.id}`, ''); }
+      }
       await refreshList();
     } catch (err) { setError((err as Error).message); }
     finally { setSending(false); sendLock.current = false; }
   }
+  useEffect(() => {
+    if (loading || sending || !connected || !ready || !session || session.id !== activeId || session.status !== 'error') return;
+    if (!session.error || !['Konteks proyek sudah penuh.', 'Backend dimulai ulang sebelum jawaban selesai.'].some(message => session.error!.startsWith(message)) || session.messages.at(-1)?.role !== 'user') return;
+    const key = `${session.id}:${session.messages.at(-1)?.id}`;
+    if (contextRetryRef.current.has(key)) return;
+    contextRetryRef.current.add(key);
+    void send(undefined, true);
+  }, [activeId, connected, loading, ready, sending, session]);
   async function updateEngines(next: Engines) {
     if (engineLock.current) return;
     engineLock.current = true; setEngineSaving(true);
@@ -192,6 +213,19 @@ export default function App() {
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Gagal menyimpan lighting.'); }
     finally { engineLock.current = false; setLightingSaving(false); }
+  }
+  async function updateDirectorSkills(next: string[]) {
+    if (engineLock.current) return;
+    engineLock.current = true; setDirectorSaving(true); setError('');
+    try {
+      if (session) {
+        const projectId = session.id;
+        const data = await api<{ session: Session }>(`/sessions/${projectId}`, { method: 'PATCH', body: JSON.stringify({ superDirectorSkills: next }) });
+        if (selectedRef.current === projectId) setSession(data.session);
+        void refreshList();
+      } else setDraftDirectorSkills(next);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Gagal menyimpan pilihan skill.'); }
+    finally { engineLock.current = false; setDirectorSaving(false); }
   }
   async function stop() {
     if (!session) return;
@@ -224,7 +258,7 @@ export default function App() {
     finally { setLoggingOut(false); }
   }
 
-  return <MediaProvider sessionId={activeId} imageEngine={engines.image} onMessageDeleted={(updated, messageId) => {
+  return <MediaProvider sessionId={activeId} imageEngine={engines.image} videoEngine={engines.video || 'gemini'} workflow={session?.workflow || (cast === 'storyboard' ? 'storyboard' : 'default')} onMessageDeleted={(updated, messageId) => {
     if (selectedRef.current === updated.id) setSession(current => current?.id === updated.id ? {
       ...current,
       ...(current.updatedAt <= updated.updatedAt ? { updatedAt: updated.updatedAt, status: updated.status, error: updated.error } : {}),
@@ -248,12 +282,14 @@ export default function App() {
         {!sessions.length && <div className="empty-projects"><FolderOpen size={23} /><p>Ruang untuk cerita berikutnya.</p><span>Proyekmu akan tersimpan di sini.</span></div>}
         {search && sessions.length > 0 && !sessions.some(s => s.title.toLowerCase().includes(search.toLowerCase())) && <p className="no-results">Proyek tidak ditemukan.</p>}
       </nav>
-      <div className="sidebar-bottom"><GeminiUsage />
+      <div className="sidebar-bottom">
+        <button type="button" className="sidebar-omniroute-button" onClick={() => { setSidebar(false); setOmnirouteOpen(true); }}><Routing size={15} /><span>Konfigurasi OmniRoute</span></button>
+        <GeminiUsage />
       <div className="profile"><div className="avatar">D</div><div>DRADO workspace<small>{user?.username || 'Administrator'}</small></div><button type="button" className="profile-logout" aria-label="Keluar dari DRADO AI" title="Keluar" disabled={loggingOut} onClick={() => void handleLogout()}><Logout size={16} /></button></div>{logoutError && <p className="profile-logout-error" role="alert">{logoutError}</p>}</div>
     </aside>
 
     <main className="main-panel">
-      <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="Buka navigasi" onClick={() => setSidebar(true)}><Menu size={19} /></button><span>Workspace</span><ChevronRight size={14} /><strong>{session?.title || 'Proyek baru'}</strong></div><div className="topbar-actions"><HermesSkills lastMessage={lastAssistant} scriptEngine={engines.script} lighting={lighting} /><EnginePicker key={activeId || 'new'} value={engines} catalog={engineCatalog} disabled={Boolean(busy || sending || loading || lightingSaving)} saving={engineSaving} onChange={updateEngines} /><span className="private-badge"><ShieldCheck size={13} /> Tersimpan lokal</span>{session && <div className="menu-wrap"><button className="icon-button" aria-label="Menu proyek" aria-expanded={menu} onClick={() => setMenu(!menu)}><MoreHorizontal size={19} /></button>{menu && <><button className="menu-backdrop" aria-label="Tutup menu" onClick={() => setMenu(false)} /><div className="dropdown"><button onClick={() => { setTitle(session.title); setRename(true); setMenu(false); }}><Pencil size={14} /> Ubah nama</button><button onClick={() => { download(); setMenu(false); }}><ArrowDownToLine size={14} /> Ekspor Markdown</button><button className="danger" disabled={busy} onClick={() => { setDeleteOpen(true); setMenu(false); }}><Trash2 size={14} /> Hapus proyek</button></div></>}</div>}<button className="icon-button" aria-label={context ? 'Tutup library aset' : 'Buka library aset'} aria-pressed={context} onClick={() => setContext(!context)}>{context ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</button></div></header>
+      <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="Buka navigasi" onClick={() => setSidebar(true)}><Menu size={19} /></button><span>Workspace</span><ChevronRight size={14} /><strong>{session?.title || 'Proyek baru'}</strong></div><div className="topbar-actions"><HermesSkills lastMessage={lastAssistant} scriptEngine={engines.script} lighting={lighting} /><button type="button" className="hermes-skills-trigger omniroute-trigger" onClick={() => setOmnirouteOpen(true)} aria-haspopup="dialog" aria-label="Buka konfigurasi OmniRoute" title="Konfigurasi Base URL dan API Key OmniRoute"><Routing size={14} /><span>OmniRoute</span></button><EnginePicker key={activeId || 'new'} value={engines} catalog={engineCatalog} disabled={Boolean(busy || sending || loading || lightingSaving)} saving={engineSaving} onChange={updateEngines} onConfigureOmniroute={() => setOmnirouteOpen(true)} /><span className="private-badge"><ShieldCheck size={13} /> Tersimpan lokal</span>{session && <div className="menu-wrap"><button className="icon-button" aria-label="Menu proyek" aria-expanded={menu} onClick={() => setMenu(!menu)}><MoreHorizontal size={19} /></button>{menu && <><button className="menu-backdrop" aria-label="Tutup menu" onClick={() => setMenu(false)} /><div className="dropdown"><button onClick={() => { setOmnirouteOpen(true); setMenu(false); }}><Routing size={14} /> Konfigurasi OmniRoute</button><button onClick={() => { setTitle(session.title); setRename(true); setMenu(false); }}><Pencil size={14} /> Ubah nama</button><button onClick={() => { download(); setMenu(false); }}><ArrowDownToLine size={14} /> Ekspor Markdown</button><button className="danger" disabled={busy} onClick={() => { setDeleteOpen(true); setMenu(false); }}><Trash2 size={14} /> Hapus proyek</button></div></>}</div>}<button className="icon-button" aria-label={context ? 'Tutup library aset' : 'Buka library aset'} aria-pressed={context} onClick={() => setContext(!context)}>{context ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</button></div></header>
       <div className="chat-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120); }}>
         {!messages.length && !loading ? <div className="welcome">
           <div className="agent-badge"><span className="status-dot online" /> DRADO AGENT <span className="badge-divider" /> VISUAL DIRECTOR</div>
@@ -279,13 +315,14 @@ export default function App() {
       <div className="composer-area">
         {error && <div className="inline-error" role="alert"><span>{error}</span><button className="icon-button" aria-label="Tutup pesan kesalahan" onClick={() => setError('')}><X size={14} /></button></div>}
         {!connected && <div className="connection-note"><span className="status-dot" /><span>Backend belum terhubung. Jalankan <code>npm run backend</code>.</span><button onClick={() => { setError(''); void checkConnection(); }} aria-label="Cek ulang koneksi"><RefreshCw size={13} /></button></div>}
-        {connected && !ready && <div className="inline-error" role="alert">{engines.script === 'gemini' ? 'Gemini API key atau skill Drado belum tersedia. Periksa konfigurasi backend.' : 'Hermes atau skill drado-agent belum ditemukan. Periksa konfigurasi backend.'}</div>}
+        {connected && !ready && <div className="inline-error" role="alert">{engines.script === 'gemini' ? 'Gemini API key atau skill Drado belum tersedia. Periksa konfigurasi backend.' : engines.script === 'omniroute' ? 'Omniroute endpoint atau skill Drado belum tersedia. Periksa konfigurasi backend.' : 'Hermes atau skill drado-agent belum ditemukan. Periksa konfigurasi backend.'}</div>}
         {!messages.length && <div className="cast-row"><span>CASTING</span>{[{ value: 'ask', label: 'Tanya Drado' }, { value: 'auto', label: 'Auto' }, { value: 'custom', label: 'Custom' }, { value: 'mixed', label: 'Campuran' }, { value: 'storyboard', label: 'Storyboard' }].map(item => <button key={item.value} className={cast === item.value ? 'selected' : ''} disabled={loading || sending || busy} onClick={() => { setCast(item.value); inputRef.current?.focus(); }} aria-pressed={cast === item.value}>{item.label}</button>)}</div>}
         {storyboard && !messages.length && <div className="storyboard-options"><label htmlFor="storyboard-episodes">Mau berapa episode?</label><input id="storyboard-episodes" type="number" min={1} max={100} step={1} value={draftEpisodes} disabled={loading || sending || busy} onChange={event => setDraftEpisodes(event.target.value)} aria-describedby="storyboard-note" aria-invalid={!validEpisodes} /><span>episode · 80 detik per episode</span></div>}
-        {storyboard && <p id="storyboard-note" className="storyboard-note">{messages.length ? `Mode Storyboard aktif · ${session?.storyboardEpisodes || 1} episode · referensi 5 panel + prompt Omni T2V.` : 'Pilih jumlah episode, lalu masukkan judul. Hermes menyusun cast, master asset, storyboard, serta alur dan bridging antar-episode otomatis.'}</p>}
+        <div className="video-prompt-target"><label htmlFor="video-prompt-target">Output prompt video</label><select id="video-prompt-target" value={engines.video || 'gemini'} disabled={loading || sending || busy || engineSaving} onChange={event => { setError(''); void updateEngines({ ...engines, video: event.target.value as Engines['video'] }).catch(cause => setError(cause instanceof Error ? cause.message : 'Gagal mengubah target video.')); }}><option value="gemini">Omni Flash</option><option value="minimax_h3">MiniMax H3</option>{engines.video === 'hanoman' && <option value="hanoman">Hanoman (Flow)</option>}</select><span>{engines.video === 'minimax_h3' ? 'MiniMax memakai clean first frame yang dibuat dari master karakter, lokasi, dan properti.' : 'Target ini dipakai saat membuat prompt berikutnya.'}</span></div>
+        {storyboard && <p id="storyboard-note" className="storyboard-note">{messages.length ? `Mode Storyboard aktif · ${session?.storyboardEpisodes || 1} episode · prompt 5 panel dan ${engines.video === 'minimax_h3' ? 'video MiniMax H3 dengan clean first frame' : 'video Omni Flash'} siap dibuat.` : 'Pilih jumlah episode dan output prompt video, lalu masukkan judul. Drado menyusun cast, master asset, storyboard, dan alur antar-episode.'}</p>}
         <form className={`composer ${busy ? 'is-busy' : ''}`} onSubmit={e => { e.preventDefault(); void send(); }}>
           <label className="sr-only" htmlFor="message-input">{!messages.length && storyboard ? 'Judul storyboard' : 'Pesan untuk Drado'}</label><textarea id="message-input" aria-describedby={storyboard ? 'storyboard-note' : undefined} ref={inputRef} value={draft} onChange={e => setDraft(e.target.value)} maxLength={12000} rows={2} placeholder={messages.length ? 'Lanjutkan cerita, revisi shot, atau tempel prompt untuk diperbaiki…' : storyboard ? 'Masukkan judul ceritamu, contoh: Rahasia di Balik Pernikahan…' : 'Tulis ide ceritamu dalam satu kalimat…'} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} disabled={loading} />
-          <div className="composer-toolbar"><div className="composer-tools"><span className="composer-agent">Drado<span className="tiny-dot" />Agent</span>{!messages.length && <div className="options-wrap"><button type="button" className="format-button" aria-expanded={showOptions} onClick={() => setShowOptions(!showOptions)}>{format}<ChevronDown size={12} /></button>{showOptions && <div className="composer-options"><label>Format frame<select value={format} onChange={e => setFormat(e.target.value)}><option value="9:16">9:16 · Vertikal</option><option value="16:9">16:9 · Horizontal</option></select></label><label>Referensi Google Flow<select value={flow} onChange={e => setFlow(e.target.value)}><option value="once">@ sekali per asset</option><option value="reuse">Reuse chips · body only</option></select></label><small>Reuse chips untuk aset yang sudah dipilih di editor Flow.</small></div>}</div>}<LightingPicker value={lighting} disabled={Boolean(busy || sending || loading || engineSaving || (activeId && !session))} saving={lightingSaving} onChange={next => void updateLighting(next)} /></div><div className="send-tools"><span>{draft.length > 11000 ? `${draft.length}/12.000` : '↵ untuk kirim'}</span>{busy ? <button type="button" className="stop-button" aria-label="Hentikan proses" onClick={() => void stop()}><Square size={14} fill="currentColor" /></button> : <button type="submit" className="send-button" disabled={!draft.trim() || sending || loading || engineSaving || lightingSaving || !connected || !ready} aria-label="Kirim pesan">{sending ? <LoaderCircle size={17} className="spin" /> : <ArrowRight size={19} />}</button>}</div></div>
+          <div className="composer-toolbar"><div className="composer-tools"><span className="composer-agent">Drado<span className="tiny-dot" />Agent</span>{!messages.length && <div className="options-wrap"><button type="button" className="format-button" aria-expanded={showOptions} onClick={() => setShowOptions(!showOptions)}>{format}<ChevronDown size={12} /></button>{showOptions && <div className="composer-options"><label>Format frame<select value={format} onChange={e => setFormat(e.target.value)}><option value="9:16">9:16 · Vertikal</option><option value="16:9">16:9 · Horizontal</option></select></label><label>Referensi Google Flow<select value={flow} onChange={e => setFlow(e.target.value)}><option value="once">@ sekali per asset</option><option value="reuse">Reuse chips · body only</option></select></label><small>Reuse chips untuk aset yang sudah dipilih di editor Flow.</small></div>}</div>}<LightingPicker value={lighting} disabled={Boolean(busy || sending || loading || engineSaving || directorSaving || (activeId && !session))} saving={lightingSaving} onChange={next => void updateLighting(next)} />{engines.script !== 'gemini' && <SuperDirectorPicker value={directorSkills} lighting={lighting} disabled={Boolean(busy || sending || loading || engineSaving || lightingSaving || (activeId && !session))} saving={directorSaving} onChange={next => void updateDirectorSkills(next)} />}</div><div className="send-tools"><span>{draft.length > 11000 ? `${draft.length}/12.000` : '↵ untuk kirim'}</span>{busy ? <button type="button" className="stop-button" aria-label="Hentikan proses" onClick={() => void stop()}><Square size={14} fill="currentColor" /></button> : <button type="submit" className="send-button" disabled={!draft.trim() || sending || loading || engineSaving || lightingSaving || directorSaving || !connected || !ready} aria-label="Kirim pesan">{sending ? <LoaderCircle size={17} className="spin" /> : <ArrowRight size={19} />}</button>}</div></div>
         </form><p className="lighting-note">Lighting & gaya: {lightingOptions.find(option => option.id === lighting)?.description}{messages.length > 0 && lighting !== 'auto' ? ' Berlaku pada prompt baru dan revisi berikutnya.' : ''}</p><p className="composer-footnote">Drado menyusun prompt. Generate gambar dan video langsung melalui Gemini API.<span>Shift + Enter untuk baris baru</span></p>
       </div>
     </main>
@@ -293,6 +330,7 @@ export default function App() {
     {context && <AssetLibrary messages={messages} onClose={() => setContext(false)} />}
 
     {(rename || deleteOpen) && <div className="modal-backdrop" onClick={() => { setRename(false); setDeleteOpen(false); }}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" onClick={e => e.stopPropagation()}><button className="icon-button modal-close" aria-label="Tutup dialog" onClick={() => { setRename(false); setDeleteOpen(false); }}><X size={18} /></button><h2 id="modal-title">{rename ? 'Ubah nama proyek' : 'Hapus proyek ini?'}</h2>{rename ? <form onSubmit={e => { e.preventDefault(); void saveTitle(); }}><label>Nama proyek<input autoFocus value={title} onChange={e => setTitle(e.target.value)} maxLength={100} /></label><button type="submit" className="primary-button" disabled={!title.trim()}>Simpan nama</button></form> : <><p>Percakapan “{session?.title}” akan dihapus dari workspace. Ekspor dahulu jika masih diperlukan.</p><div className="modal-actions"><button className="text-button" onClick={() => setDeleteOpen(false)}>Batal</button><button className="primary-button delete-button" onClick={() => void removeProject()}>Hapus proyek</button></div></>}</section></div>}
+    <OmnirouteModal open={omnirouteOpen} onClose={() => setOmnirouteOpen(false)} onSaved={() => void checkConnection()} />
   </div></MediaProvider>;
 }
 function ArrowUpRightIcon() { return <Send size={12} />; }

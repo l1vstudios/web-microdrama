@@ -6,12 +6,13 @@ export type Shot = {
   duration?: number;
   timeRange?: string;
   image: string;
+  startFrame: string;
   video: string;
   notes: string;
   raw: string;
 };
 export type OutputPart = { type: 'markdown'; content: string } | { type: 'shot'; shot: Shot };
-type Heading = { start: number; end: number; level: number; text: string; shotNumber?: number; prompt?: 'image' | 'video'; assetId?: string };
+type Heading = { start: number; end: number; level: number; text: string; shotNumber?: number; prompt?: 'image' | 'startFrame' | 'video'; assetId?: string; copyStart?: boolean };
 
 function masterAssetId(text: string) {
   return text.match(/^(?:(?:ASSET\s+NAME\s+FOR\s+FLOW|ASSET|MASTER(?:\s+ASSET)?)\s*[:—–-]\s*)?((?:CHAR|LOC|PROP)_[A-Z0-9_]+)\b/)?.[1];
@@ -22,9 +23,10 @@ function masterPromptLabel(text: string): string | undefined {
   if (/\b(?:CHARACTER|LOCATION|PROP)\s+MASTER\b|\bMASTER\s+(?:IMAGE|SHEET)\b/i.test(text)) return 'Master image';
 }
 
-function classifyPrompt(text: string): 'image' | 'video' | undefined {
+function classifyPrompt(text: string): 'image' | 'startFrame' | 'video' | undefined {
+  if (/\b(?:FLOW\s+|CLEAN\s+)?START\s*FRAME\b|\bFRAME\s+AWAL\s+FLOW\b/i.test(text)) return 'startFrame';
   if (/\bNANO\s+BANANA(?:\s+PRO)?\b|\bIMAGE\s+(?:KEYFRAME|PROMPT)\b/i.test(text)) return 'image';
-  if (/\bOMNI(?:\s+FLASH)?\b|\bVIDEO\s+PROMPT\b/i.test(text)) return 'video';
+  if (/\bOMNI(?:\s+FLASH)?\b|\bMINIMAX(?:\s+H3)?\b|\bVIDEO\s+PROMPT\b/i.test(text)) return 'video';
 }
 function scanHeadings(content: string): Heading[] {
   const headings: Heading[] = [];
@@ -48,13 +50,16 @@ function scanHeadings(content: string): Heading[] {
         || (/^(?:CHAR|LOC|PROP)_[A-Z0-9_]+(?:\s*[|:—–-]\s*[^\n]+)?$/.test(text)
           && /^\s*(?:`{3,}|~{3,}|NANO\s+BANANA|(?:CHARACTER|LOCATION|PROP)\s+MASTER|MASTER\s+(?:IMAGE|SHEET)|FACE\s+ANCHOR|(?:OUTFIT|WARDROBE)\s+ANCHOR|Create\b)/i.test(content.slice(offset + line.length, offset + line.length + 512)));
       const plainShot = Boolean(shot && /^(?:(?:SHOT|SHOOT)\s*[_#:\-]?\s*S?\s*|S)\d+\b(?:\s*[|:—–-]\s*[^\n]+)?$/i.test(text));
-      const plainPrompt = text.length <= 180 && /^(?:(?:NANO\s+BANANA(?:\s+PRO)?|OMNI(?:\s+FLASH)?)(?=\s*(?:$|[—–:|_-]))|IMAGE\s+(?:KEYFRAME|PROMPT)|VIDEO\s+PROMPT|(?:CHARACTER|LOCATION|PROP)\s+MASTER|MASTER\s+(?:IMAGE|SHEET)|FACE\s+ANCHOR|(?:OUTFIT|WARDROBE)\s+ANCHOR)(?:\b|\s*[—–:-])/i.test(text);
+      const plainPrompt = text.length <= 180 && /^(?:(?:NANO\s+BANANA(?:\s+PRO)?|OMNI(?:\s+FLASH)?|MINIMAX(?:\s+H3)?)(?=\s*(?:$|[—–:|_-]))|(?:FLOW\s+|CLEAN\s+)?START\s*FRAME|FRAME\s+AWAL\s+FLOW|IMAGE\s+(?:KEYFRAME|PROMPT)|VIDEO\s+PROMPT|(?:CHARACTER|LOCATION|PROP)\s+MASTER|MASTER\s+(?:IMAGE|SHEET)|FACE\s+ANCHOR|(?:OUTFIT|WARDROBE)\s+ANCHOR)(?:\b|\s*[—–:-])/i.test(text);
+      const copyPrompt = /^={3,}\s*COPY START:\s*START_FRAME_[A-Z0-9_]+\s*={3,}$/i.test(text) ? 'startFrame'
+        : /^={3,}\s*COPY START:\s*STORYBOARD_[A-Z0-9_]+\s*={3,}$/i.test(text) ? 'image'
+        : /^={3,}\s*COPY START:[^\n=]*\b(?:OMNI|MINIMAX)\b[^\n=]*={3,}$/i.test(text) ? 'video' : undefined;
       const plainSection = /^(?:PHASE\s+[A-Z](?:\s*[—–:-].*)?|STATUS\s+PRODUKSI|PRODUCTION\s+STATUS|MASTER\s+ASSETS?|CATATAN(?:\s+(?:PRODUKSI|COPY\s+FLOW|REVISI|UMUM|SHOT))?|PRODUCTION\s+NOTES|CONTINUITY\s+CHECKLIST|QA\s+CHECKLIST)\s*:?[ \t]*$/i.test(text);
-      if (match || plainAsset || plainShot || plainPrompt || plainSection) {
+      if (match || plainAsset || plainShot || plainPrompt || copyPrompt || plainSection) {
         const level = match ? match[1].length : plainAsset || plainShot || plainSection ? 2 : entityLevel + 1;
         if (assetId || shot) entityLevel = level;
         else if (plainSection) entityLevel = 2;
-        headings.push({ start: offset, end: offset + line.length, level, text, shotNumber: shot ? Number(shot[1]) : undefined, prompt: classifyPrompt(text), assetId });
+        headings.push({ start: offset, end: offset + line.length, level, text, shotNumber: shot ? Number(shot[1]) : undefined, prompt: copyPrompt || classifyPrompt(text), assetId, copyStart: Boolean(copyPrompt) });
       }
     }
     offset += line.length;
@@ -79,29 +84,95 @@ export function parseShotOutput(content: string): OutputPart[] {
     const end = headings[endIndex]?.start ?? content.length;
     if (heading.start > cursor) parts.push({ type: 'markdown', content: content.slice(cursor, heading.start) });
     const promptHeadings = headings.slice(index + 1, endIndex).filter(h => h.prompt);
-    let image = ''; let video = ''; let notes = '';
+    let image = ''; let startFrame = ''; let video = ''; let notes = '';
     let sectionCursor = heading.end;
     for (const promptHeading of promptHeadings) {
       if (promptHeading.start < sectionCursor) continue;
       notes += content.slice(sectionCursor, promptHeading.start);
       const next = headings.find(h => h.start > promptHeading.start && h.start < end && (h.prompt || h.level <= promptHeading.level));
       const promptEnd = next?.start ?? end;
-      const body = content.slice(promptHeading.end, promptEnd).trim();
+      const body = content.slice(promptHeading.end, promptEnd).replace(/\n?={3,}\s*COPY END:[^\n]*={3,}\s*$/i, '').trim();
       if (promptHeading.prompt === 'image') image += (image ? '\n\n' : '') + body;
+      else if (promptHeading.prompt === 'startFrame') startFrame += (startFrame ? '\n\n' : '') + body;
       else video += (video ? '\n\n' : '') + body;
       sectionCursor = promptEnd;
     }
     notes += content.slice(sectionCursor, end);
     const timeRange = heading.text.match(/\b\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}\b/)?.[0];
     const durationText = heading.text.match(/\b(\d+)\s*(?:s\b|detik\b|seconds?\b)/i)?.[1];
+    const h3Duration = /\bMINIMAX\s+H3\s*[—–:-]\s*VIDEO\s+PROMPT/i.test(content.slice(heading.start, end))
+      ? /^\s*DURATION\s*:\s*(2|4|6|8|10)\s*s\b/im.exec(promptCopyText(video))?.[1] : undefined;
+    const effectiveDuration = h3Duration ? Number(h3Duration) : durationText ? Number(durationText) : undefined;
     const title = heading.text.replace(/^(?:(?:SHOT|SHOOT)\s*[_#:\-]?\s*S?\s*|S)\d+\b/i, '')
       .replace(timeRange || /$^/, '').replace(/\b\d+\s*(?:s\b|detik\b|seconds?\b)/ig, '').replace(/^[\s|—–:\-]+|[\s|—–:\-]+$/g, '').trim();
     parts.push({ type: 'shot', shot: {
       id: `${heading.shotNumber}-${heading.start}`, number: heading.shotNumber, heading: heading.text,
-      title: title || `Shot ${heading.shotNumber}`, duration: durationText ? Number(durationText) : undefined, timeRange,
-      image, video, notes: notes.replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, '').trim(), raw: content.slice(heading.start, end),
+      title: title || `Shot ${heading.shotNumber}`, duration: effectiveDuration,
+      timeRange: h3Duration && durationText && h3Duration !== durationText ? undefined : timeRange,
+      image, startFrame, video, notes: notes.replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, '').trim(), raw: content.slice(heading.start, end),
     } });
     cursor = end;
+  }
+  if (cursor < content.length) parts.push({ type: 'markdown', content: content.slice(cursor) });
+  // Older and partial replies can contain valid prompt sections but omit the
+  // S01 heading. Keep their source text intact while giving the UI a shot row.
+  return parts.flatMap(part => part.type === 'markdown' ? parseUnheadedPrompts(part.content) : [part]);
+}
+
+function parseUnheadedPrompts(content: string): OutputPart[] {
+  const headings = scanHeadings(content);
+  const prompts = headings.filter(heading => heading.prompt && !heading.copyStart && !heading.assetId);
+  if (!prompts.length) {
+    // Older replies can contain only the fenced Omni body, starting with its
+    // production locks. Show it in the shot UI so the ORGANIC preview can run.
+    if (/^\s*(?:SHOT_WARDROBE_MASTER_ONLY_LOCK_V1|OMNI_MASTER_REFERENCE_LOCK_V1):/i.test(content)
+      && /\bOMNI_(?:PHYSICAL_CONTINUITY_GATE|SPEAKER_TURN_LOCK|VIDEO_FRAME_AUDIO_CONTINUITY_LOCK)_V\d+:/i.test(content)) {
+      const number = Number(/\bSTORYBOARD_EP\d+_C(\d+)_\d+\b/i.exec(content)?.[1] || 1);
+      const duration = Number(/\b(?:DURATION\s*:\s*|MODE\s*:\s*one\s+)(2|4|6|8|10)\s*s\b/i.exec(content)?.[1] || (/\bSTORYBOARD_EP\d+_C\d+_\d+\b/i.test(content) ? 10 : 0));
+      return [{ type: 'shot', shot: { id: `${number}-0`, number, heading: `S${String(number).padStart(2, '0')}`, title: `Shot ${number}`, ...(duration ? { duration } : {}), image: '', startFrame: '', video: content, notes: '', raw: content } }];
+    }
+    return [{ type: 'markdown', content }];
+  }
+  const parts: OutputPart[] = [];
+  let cursor = 0;
+  let nextNumber = 1;
+  for (let index = 0; index < prompts.length;) {
+    const first = prompts[index];
+    // A prompt inside an asset section belongs to the master asset table.
+    const preceding = headings.findLast(heading => heading.start < first.start && heading.level <= first.level && !heading.prompt);
+    if (preceding?.assetId) { index++; continue; }
+    const group: Heading[] = [first];
+    let end = content.length;
+    for (let lookahead = index + 1; lookahead < prompts.length; lookahead++) {
+      const candidate = prompts[lookahead];
+      const boundary = headings.find(heading => heading.start > group.at(-1)!.start && heading.start < candidate.start && !heading.prompt && heading.level <= first.level);
+      if (boundary || group.some(heading => heading.prompt === candidate.prompt)) {
+        end = boundary?.start ?? candidate.start;
+        break;
+      }
+      group.push(candidate);
+    }
+    const trailing = headings.find(heading => heading.start > group.at(-1)!.start && !heading.prompt && heading.level <= first.level);
+    if (trailing) end = Math.min(end, trailing.start);
+    if (first.start > cursor) parts.push({ type: 'markdown', content: content.slice(cursor, first.start) });
+    const raw = content.slice(first.start, end);
+    const id = raw.match(/\bSTORYBOARD_EP\d+_C(\d+)_\d+\b/i)?.[1]
+      ?? raw.match(/\b(?:SHOT_ID|SHOT_NUMBER)\s*:\s*S?(\d+)\b/i)?.[1]
+      ?? raw.match(/\bS(\d+)_L\d+\b/i)?.[1];
+    const number = id ? Number(id) : nextNumber;
+    nextNumber = Math.max(nextNumber, number + 1);
+    let image = ''; let startFrame = ''; let video = '';
+    for (let promptIndex = 0; promptIndex < group.length; promptIndex++) {
+      const heading = group[promptIndex];
+      const promptEnd = group[promptIndex + 1]?.start ?? end;
+      const body = content.slice(heading.end, promptEnd).replace(/\n?={3,}\s*COPY END:[^\n]*={3,}\s*$/i, '').trim();
+      if (heading.prompt === 'image') image = body;
+      else if (heading.prompt === 'startFrame') startFrame = body;
+      else video = body;
+    }
+    parts.push({ type: 'shot', shot: { id: `${number}-${first.start}`, number, heading: `S${String(number).padStart(2, '0')}`, title: `Shot ${number}`, image, startFrame, video, notes: '', raw } });
+    cursor = end;
+    while (index < prompts.length && prompts[index].start < end) index++;
   }
   if (cursor < content.length) parts.push({ type: 'markdown', content: content.slice(cursor) });
   return parts;
@@ -146,7 +217,8 @@ export function parseMasterAssets(content: string): MasterPart[] {
     const id = heading.assetId;
     if (!id || heading.start < cursor) continue;
     let j = i + 1;
-    while (j < headings.length && headings[j].level > heading.level && headings[j].shotNumber === undefined) j++;
+    while (j < headings.length && headings[j].shotNumber === undefined && !headings[j].assetId
+      && (headings[j].level > heading.level || (headings[j].prompt && headings[j].level === heading.level))) j++;
     const end = headings[j]?.start ?? content.length;
     if (heading.start > cursor) parts.push({ type: 'markdown', content: content.slice(cursor, heading.start) });
     const body = content.slice(heading.end, end);
